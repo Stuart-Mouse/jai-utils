@@ -111,7 +111,9 @@ Procedure_Info :: struct {
         }
     }
     
-    get_default_argument_value: (index: int, provided_storage := null) -> bool, Any;
+    // TODO: This is causing a linker error when using the new compiler version, which I don't want to chase down right now.
+    //       This will need to be fixed in the future, but I also just need to rewrite a lot of this code anyways, so maybe I just do that first and worry about the linker issue later.
+    // get_default_argument_value: (index: int, provided_storage := null) -> bool, Any;
     
     notes: [] string;
 }
@@ -143,7 +145,7 @@ get_procedure_info :: ($PROCEDURE_EXPRESSION: Code, $SCOPE := #caller_code, $LOC
         TODO: I should say some more about this get_default_argument procedure to explain 
               why we need to generate it with code nodes rather than as a string...
     */
-    ARGUMENTS, RETURNS, NOTES, GET_DEFAULT_ARGUMENT_CODE :: #run -> [] Procedure_Info.Argument, [] Procedure_Info.Argument, [] string, Code {
+    ARGUMENTS, RETURNS, NOTES/*, GET_DEFAULT_ARGUMENT_CODE*/ :: #run -> [] Procedure_Info.Argument, [] Procedure_Info.Argument, [] string/*, Code*/ {
         root := compiler_get_nodes(PROCEDURE_EXPRESSION);
         procedure_header := get_procedure_header(root);
         
@@ -183,82 +185,82 @@ get_procedure_info :: ($PROCEDURE_EXPRESSION: Code, $SCOPE := #caller_code, $LOC
         }
         
         
-        get_default_argument_value_procedure_code := ifx 1 {
-            push_allocator(temp);
+        // get_default_argument_value_procedure_code := ifx 1 {
+        //     push_allocator(temp);
             
-            cases: [..] *Code_Case;
-            array_reserve(*cases, procedure_header.arguments.count);
+        //     cases: [..] *Code_Case;
+        //     array_reserve(*cases, procedure_header.arguments.count);
             
-            // we reuse these nodes for each argument
-            ident_ARGUMENT_TYPES := make_ident("ARGUMENT_TYPES");
+        //     // we reuse these nodes for each argument
+        //     ident_ARGUMENT_TYPES := make_ident("ARGUMENT_TYPES");
             
-            for procedure_header.arguments {
-                if it.expression {
-                    code_case := New(Code_Case);
-                    code_case.condition = make_integer_literal(it_index);
+        //     for procedure_header.arguments {
+        //         if it.expression {
+        //             code_case := New(Code_Case);
+        //             code_case.condition = make_integer_literal(it_index);
                     
-                    // TODO: This could make for a good test case for the code formatter.
-                    //       We will need a new mechanism to insert the integer literal, maybe we add an explicit capture system and that solves our scoping issue as well...
+        //             // TODO: This could make for a good test case for the code formatter.
+        //             //       We will need a new mechanism to insert the integer literal, maybe we add an explicit capture system and that solves our scoping issue as well...
                     
-                    then_block_format := #code {
-                        ret := New(void, initialized = false);
-                        ret.* = #insert,scope(SCOPE) #code 0;
-                        return true, ret.*;
-                    };
-                    code_case.then_block = compiler_get_nodes(then_block_format).(*Code_Block);
+        //             then_block_format := #code {
+        //                 ret := New(void, initialized = false);
+        //                 ret.* = #insert,scope(SCOPE) #code 0;
+        //                 return true, ret.*;
+        //             };
+        //             code_case.then_block = compiler_get_nodes(then_block_format).(*Code_Block);
                     
-                    // replace `void` with actual argument type
-                    argument_type_expression := make_binary_operator(.ARRAY_SUBSCRIPT, ident_ARGUMENT_TYPES, make_integer_literal(it_index));
-                    code_case.then_block
-                        .statements[0].(*Code_Declaration)
-                        .expression.(*Code_Procedure_Call)
-                        .arguments_unsorted[0].expression = argument_type_expression;
+        //             // replace `void` with actual argument type
+        //             argument_type_expression := make_binary_operator(.ARRAY_SUBSCRIPT, ident_ARGUMENT_TYPES, make_integer_literal(it_index));
+        //             code_case.then_block
+        //                 .statements[0].(*Code_Declaration)
+        //                 .expression.(*Code_Procedure_Call)
+        //                 .arguments_unsorted[0].expression = argument_type_expression;
                     
-                    // we need to specially replace the #caller_location directive, since it cannot be used as a general expression
-                    if it.expression.kind == .DIRECTIVE_LOCATION
-                    && it.expression.(*Code_Directive_Location).is_caller_location {
-                        code_case.then_block
-                            .statements[1].(*Code_Binary_Operator)
-                            .right = compiler_get_nodes(#code #location(PROCEDURE_EXPRESSION));
-                    } else {
-                        // replace `#code 0` in insert with it.expression
-                        code_case.then_block
-                            .statements[1].(*Code_Binary_Operator)
-                            .right.(*Code_Directive_Insert)
-                            .expression.(*Code_Directive_Code)
-                            .expression = it.expression;
-                    }
+        //             // we need to specially replace the #caller_location directive, since it cannot be used as a general expression
+        //             if it.expression.kind == .DIRECTIVE_LOCATION
+        //             && it.expression.(*Code_Directive_Location).is_caller_location {
+        //                 code_case.then_block
+        //                     .statements[1].(*Code_Binary_Operator)
+        //                     .right = compiler_get_nodes(#code #location(PROCEDURE_EXPRESSION));
+        //             } else {
+        //                 // replace `#code 0` in insert with it.expression
+        //                 code_case.then_block
+        //                     .statements[1].(*Code_Binary_Operator)
+        //                     .right.(*Code_Directive_Insert)
+        //                     .expression.(*Code_Directive_Code)
+        //                     .expression = it.expression;
+        //             }
                     
-                    array_add(*cases, code_case);
-                }
-            }
+        //             array_add(*cases, code_case);
+        //         }
+        //     }
             
-            switch_statement := make_if_case(make_ident("index"), cases);
-            default_return_statement := compiler_get_nodes(#code return false, Any.{});
-            body_block := make_block(switch_statement, default_return_statement);
+        //     switch_statement := make_if_case(make_ident("index"), cases);
+        //     default_return_statement := compiler_get_nodes(#code return false, Any.{});
+        //     body_block := make_block(switch_statement, default_return_statement);
             
-            // We use the procedure header from the declaration of Procedure_Info.get_default_argument_value so that we don't have to build it manually here.
-            // Maybe this is an overly lazy approach, but it's also just kind of cool to show that this can be done.
-            exemplar_header := get_procedure_header(
-                compiler_get_nodes(code_of(Procedure_Info.get_default_argument_value))
-            );
-            header := make_procedure_header(exemplar_header.*, block = body_block);
+        //     // We use the procedure header from the declaration of Procedure_Info.get_default_argument_value so that we don't have to build it manually here.
+        //     // Maybe this is an overly lazy approach, but it's also just kind of cool to show that this can be done.
+        //     exemplar_header := get_procedure_header(
+        //         compiler_get_nodes(code_of(Procedure_Info.get_default_argument_value))
+        //     );
+        //     header := make_procedure_header(exemplar_header.*, block = body_block);
             
-            // And the final result of this massive ifx...
-            make_declaration("get_default_argument_value", null, header, .IS_CONSTANT);
-        }
+        //     // And the final result of this massive ifx...
+        //     make_declaration("get_default_argument_value", null, header, .IS_CONSTANT);
+        // }
         
         // print_code(get_default_argument_value_procedure_code);
-        return arguments, returns, notes, compiler_get_code(get_default_argument_value_procedure_code);
+        return arguments, returns, notes;//, compiler_get_code(get_default_argument_value_procedure_code);
     };
     
-    #insert GET_DEFAULT_ARGUMENT_CODE;
+    // #insert GET_DEFAULT_ARGUMENT_CODE;
     
     PROCEDURE_INFO :: Procedure_Info.{
         __type                      = PROCEDURE_TYPE, 
         arguments                   = ARGUMENTS, 
         returns                     = RETURNS, 
-        get_default_argument_value  = get_default_argument_value,
+        // get_default_argument_value  = get_default_argument_value,
         notes                       = NOTES,
     };
     
