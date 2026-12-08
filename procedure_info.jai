@@ -242,7 +242,7 @@ get_procedure_info :: ($PROCEDURE_EXPRESSION: Code, $SCOPE := #caller_code, $LOC
             exemplar_header := get_procedure_header(
                 compiler_get_nodes(code_of(Procedure_Info.get_default_argument_value))
             );
-            header := make_procedure_header(exemplar_header.*, body_block);
+            header := make_procedure_header(exemplar_header.*, block = body_block);
             
             // And the final result of this massive ifx...
             make_declaration("get_default_argument_value", null, header, .IS_CONSTANT);

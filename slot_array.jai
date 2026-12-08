@@ -112,7 +112,7 @@ operator []= :: (array: *Slot_Array, index: int, value: array.T) {
 
 clone_to_view :: (array: Slot_Array) -> [] array.T {
     count := get_count_occupied(array);
-    view  := NewArray(count, array.T, initialized = false); 
+    view  := NewArray(count, array.T, initialize = false); 
     index := 0;
     for array {
         view[index] = it;
@@ -131,7 +131,7 @@ clone_from_view :: (array: *Slot_Array, view: [] array.T) -> bool {
 
 map_to_view :: (array: Slot_Array, $proc: (*array.T) -> $R) -> [] R {
     count := get_count_occupied(array);
-    view  := NewArray(count, R, initialized = false); 
+    view  := NewArray(count, R, initialize = false); 
     index := 0;
     for *array {
         view[index] = proc(it);

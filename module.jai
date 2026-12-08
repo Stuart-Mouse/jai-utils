@@ -55,15 +55,15 @@ is_within_range :: inline (value: $T, low: T, high: T) -> bool #modify {
 
 // restores the value of a variable at this time upon scope exit
 // kind of like push_allocator
-defer_restore :: (value: *$T) #expand {
+defer_restore :: (value: *$T, scope := #scope_caller) #expand {
     value_before := value.*;
-    `defer value.* = value_before;
+    defer,scope(scope) value.* = value_before;
 }
 
-push_value_of :: (var: *$T, value: T) #expand {
+push_value_of :: (var: *$T, value: T, scope := #scope_caller) #expand {
     value_before := var.*;
     var.* = value;
-    `defer var.* = value_before;
+    defer,scope(scope) var.* = value_before;
 }
 
 offset_of :: inline ($T: Type, $member: string) -> int {
