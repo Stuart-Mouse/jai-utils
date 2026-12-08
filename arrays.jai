@@ -1,17 +1,6 @@
 
 // ========== Array Search ==========
 
-// NOTE: use backtick in body if you want to refer to things from caller's scope
-//       body is inserted in scope so that you have access to it and it_index
-array_find_if :: (array: []$T, body: Code, $reverse := false) -> *T #expand {
-    for <=reverse *array {
-        if #insert,scope() body {
-            return it;
-        }
-    }
-    return null;
-}
-
 array_find_where :: inline (array: []$T, $$cond: (T) -> bool, $reverse := false) -> *T {
     #if is_constant(cond) {
         for <=reverse *array  if inline cond(it)  return it;
