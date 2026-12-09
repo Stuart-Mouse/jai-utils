@@ -202,17 +202,20 @@ Any_Closure :: struct {
     data: *void;
 }
 
-// Proc_Type is the type of the capture-type-erased closure procedure, which will be of the form (*void, ...) -> ...
-// This means that all closures with the same base type signature (ignoring captures) are treated as being the same basic type.
-Closure :: struct(Proc_Type: Type) {
+// TODO: I want to be very careful about how we parameterize this struct so that closures with the same underlying procedure type are considered the same closure Type, regardless of the captures.
+//       If we want to carry around additional type info about the captures, we should embed that info into the capture struct as a sort of common header, so that its accesible at runtime only if needed. 
+
+Closure :: struct(Call_Type: Type) {
     proc: *void;
     data: *void;
     
-    call :: #insert -> string {
-        // The type of the call procedure will be (*Closure, ...) -> ...
-        // In the body, we will call closure.proc(closure.data, ..params);
-    };
+    call :: Call_Type;
 }
+
+
+
+
+
 
 // NOTE: perhaps we should put the Type info for every captures struct inside the captures struct allocation, so that Closure.call can do a basic typecheck for safety and to make sure the captures struct was not overwritten or whatever. 
 
@@ -230,8 +233,40 @@ main :: () {
     log("result is %", result);
 }
 
-make_closure :: () ->  #expand {
+
+make_closure :: () {
+    /*
+        How to simplify the capture struct generation?
+        
+        If we want to support the use of more complex expressions within struct literals,
+        then we really cant avoid doing the code gen for this as code nodes.
+        But perhaps we can remove the need to make the separate CAPTURE_TYPES array by using a Scope instance and dereferencing that directly.
+    */
+    capture_types_decl := ifx 1 {
+        expressions := NewArray(capture_args.count, *Code_Node);
+        for arg, index: capture_args {
+            expressions[index] = make_type_of(arg.expression);
+        }
+        array_literal := make_array_literal(make_type_inst_from_ident("Type"), expressions);
+        make_constant_declaration("CAPTURE_TYPES",  array_literal);
+    };
     
+    captures_struct_decl := ifx 1 { 
+        block := make_empty_block(capture_args.count);
+        
+        for arg, index: capture_args {
+            type_index  := make_binary_operator(.ARRAY_SUBSCRIPT, make_ident("CAPTURE_TYPES"), make_integer_literal(index));
+            type_inst   := make_type_inst(type_index);
+            
+            declaration := make_declaration(arg.name.name, type_inst);
+            block.statements[index] = declaration;
+        }
+        
+        code_struct := New(Code_Struct);
+        link_struct_body(code_struct, block);
+        
+        make_constant_declaration("Captures", code_struct);
+    };
 }
 
 process_capture_literal :: (captures: Code) -> bool, [] Code_Argument #compile_time {
