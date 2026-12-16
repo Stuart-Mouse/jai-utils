@@ -1,4 +1,8 @@
 
+#import "Basic";
+#import "Compiler";
+#import "Code_Format";
+
 // // Using a polymorphic struct here to hopefully reduce code bloat since the compiler should deduplicate based on procedure type.
 // // Otherwise we would re-generate the Closure struct every time we create a new closure.
 // // This also allows other polymorphic procedures to accept a Closure rather than a $T.
@@ -195,26 +199,83 @@
     
 */
 
-Any_Closure :: struct {
-    type: *Type_Info;
-    call: *void;
+
+Any_Closure :: struct { data: *void; }
+
+Closure_Data :: struct {
     proc: *void;
     data: *void;
+    
+    closure_type_info: *Type_Info;
 }
 
 // TODO: I want to be very careful about how we parameterize this struct so that closures with the same underlying procedure type are considered the same closure Type, regardless of the captures.
 //       If we want to carry around additional type info about the captures, we should embed that info into the capture struct as a sort of common header, so that its accesible at runtime only if needed. 
 
-Closure :: struct(Call_Type: Type) {
-    proc: *void;
-    data: *void;
+Closure :: struct(Base_Procedure_Type: Type) {
+    data: *Closure_Metadata;
     
-    call :: Call_Type;
+    ARGUMENT_TYPES :: #run -> [] Type {
+        proc_info := type_info(Base_Procedure_Type);
+        types := NewArray(proc_info.argument_types.count, Type,, temp);
+        for proc_info.argument_types {
+            types[it_index] = get_type(it);
+        }
+        return types;
+    }
+    
+    RETURN_TYPES :: #run -> [] Type {
+        proc_info := type_info(Base_Procedure_Type);
+        types := NewArray(proc_info.return_types.count, Type,, temp);
+        for proc_info.return_types {
+            types[it_index] = get_type(it);
+        }
+        return types;
+    }
+    
+    // This is much more complicated than I would like it to be, but unfortunately this is what we are working with right now. May try to simplify in the future.
+    #insert -> Code {
+        push_allocator(temp);
+        auto_release_temp();
+        
+        proc_info := type_info(Base_Procedure_Type);
+        
+        proc_header := New(Code_Procedure_Header);
+        array_resize(*proc_header.arguments, proc_info.argument_types.count);
+        array_resize(*proc_header.returns,   proc_info.return_types.count);
+        
+        argument_types_array_ident := make_ident("ARGUMENT_TYPES");
+        for argument_type, index: proc_info.argument_types {
+            proc_header.arguments[index] = make_declaration(
+                name        = tprint("a%", index), 
+                expression  = make_array_subscript(argument_types_array_ident, index),
+            );
+        }
+        
+        return_types_array_ident := make_ident("RETURN_TYPES");
+        for return_type, index: proc_info.return_types {
+            proc_header.arguments[index] = make_declaration(
+                name        = tprint("r%", index), 
+                expression  = make_array_subscript(return_types_array_ident, index),
+            );
+        }
+        
+        
+        
+        // TODO: also generate proc body which needs to include a procedure call and proper code to marshal return values
+        proc_body := ew
+        
+        
+        call_proc_decl := make_constant_declaration("call", proc_header);
+        
+        return argument_types, compiler_get_code(call_proc_decl);
+    };
 }
 
-
-
-
+free_closure :: (closure: *Closure) {
+    free(closure.data);
+    closure.* = {};
+}
 
 
 // NOTE: perhaps we should put the Type info for every captures struct inside the captures struct allocation, so that Closure.call can do a basic typecheck for safety and to make sure the captures struct was not overwritten or whatever. 
@@ -222,51 +283,126 @@ Closure :: struct(Call_Type: Type) {
 main :: () {
     main_local := 5;
     
-    closure_proc :: (using captures: $Captures, parameter: int) -> int {
+    closure_proc :: (using captures: *$Captures, parameter: int) -> int {
         return parameter + main_local;
     }
     
+    // closure_proc_2 :: (using captures: $Captures_2, parameter: int) -> int {
+    //     return parameter + main_local;
+    // }
+    
+    // log("types match: %", type_of(closure_proc) == type_of(closure_proc_2));
+    // #run log("type is : %", type_of(closure_proc));
+    
+    
     my_closure := make_closure(code_of(closure_proc), [ main_local ]);
     
-    result := my_closure(3);
+    // result := my_closure(3);
     
-    log("result is %", result);
+    // log("result is %", result);
 }
 
 
-make_closure :: () {
-    /*
-        How to simplify the capture struct generation?
-        
-        If we want to support the use of more complex expressions within struct literals,
-        then we really cant avoid doing the code gen for this as code nodes.
-        But perhaps we can remove the need to make the separate CAPTURE_TYPES array by using a Scope instance and dereferencing that directly.
-    */
-    capture_types_decl := ifx 1 {
-        expressions := NewArray(capture_args.count, *Code_Node);
-        for arg, index: capture_args {
-            expressions[index] = make_type_of(arg.expression);
-        }
-        array_literal := make_array_literal(make_type_inst_from_ident("Type"), expressions);
-        make_constant_declaration("CAPTURE_TYPES",  array_literal);
-    };
+make_closure :: ($procedure: Code, $captures: Code, $loc := #caller_location) -> $R #modify {
+    // We do minimal validation here because we will need to do a bunch in the body anyhow.
+    // But we do need to at least get the procedure type here and us it to generate the Closure return type.
+    // Forunately for us, it seems that the polymorphic type of procedure, which is something like ($, ...) -> (...)
+    // will compare equal with other polymorphic procedures using the same form, which means we don't need to use 
+    // a double dynamic_specialize in order to create the type-erased version of the procedure type (where the first parameter type is rectified to *void)
     
-    captures_struct_decl := ifx 1 { 
-        block := make_empty_block(capture_args.count);
+    status, root_type := get_root_type(procedure);
+    if status != .SUCCESS {
+        // TODO: This should really be a compiler_report and assert false kind of situation...
+        compiler_report("Unable to infer the type of 'procedure' from the given code. Parameter 'procedure' must be the code_of() of a polymorphic procedure whose first parameter is a *$T.", loc);
+        return false;
+    }
+    
+    error_message := "Parameter 'procedure' must be the code_of() of a polymorphic procedure whose first parameter is a *$T.";
+    
+    proc_info := root_type.(*Type_Info_Procedure);
+    if proc_info.type != .PROCEDURE 
+    || proc_info.argument_types.count < 1 {
+        compiler_report(error_message, loc);
+        return false;
+    }
+    
+    pointer_type := proc_info.argument_types[0].(*Type_Info_Pointer);
+    if pointer_type.type            != .POINTER 
+    || pointer_type.pointer_to.type != .POLYMORPHIC_VARIABLE {
+        compiler_report(error_message, loc);
+        return false;
+    }
+    
+    R = #dynamic_specialize Closure(Base_Procedure_Type = root_type);
+    return true;
+} #expand {
+    #insert,scope(captures) -> Code {
+        ok, capture_args := process_capture_literal(captures);
+        if !ok  return #code,null;
         
-        for arg, index: capture_args {
-            type_index  := make_binary_operator(.ARRAY_SUBSCRIPT, make_ident("CAPTURE_TYPES"), make_integer_literal(index));
-            type_inst   := make_type_inst(type_index);
+        capture_types_decl := ifx 1 {
+            expressions := NewArray(capture_args.count, *Code_Node);
+            for arg, index: capture_args {
+                expressions[index] = make_type_of(arg.expression);
+            }
+            array_literal := make_array_literal(make_type_inst_from_ident("Type"), expressions);
+            make_constant_declaration("CAPTURE_TYPES",  array_literal);
+        };
+        
+        captures_struct_decl := ifx 1 { 
+            block := make_empty_block(capture_args.count);
             
-            declaration := make_declaration(arg.name.name, type_inst);
-            block.statements[index] = declaration;
-        }
+            for arg, index: capture_args {
+                type_index  := make_binary_operator(.ARRAY_SUBSCRIPT, make_ident("CAPTURE_TYPES"), make_integer_literal(index));
+                type_inst   := make_type_inst(type_index);
+                
+                declaration := make_declaration(arg.name.name, type_inst);
+                block.statements[index] = declaration;
+            }
+            
+            code_struct := New(Code_Struct);
+            link_struct_body(code_struct, block);
+            
+            make_constant_declaration("Captures", code_struct);
+        };
         
-        code_struct := New(Code_Struct);
-        link_struct_body(code_struct, block);
+        captures_struct_inst := make_declaration("__captures__", "Captures", flags = .IS_UNINITIALIZED);
         
-        make_constant_declaration("Captures", code_struct);
-    };
+        captures_struct_init := ifx 1 {
+            captures_ident := make_ident("__captures__");
+            
+            block := make_empty_block(capture_args.count);
+            for arg, index: capture_args {
+                assignment := make_binary_operator(#char "=",
+                    left  = make_binary_operator(#char ".", captures_ident, arg.name),
+                    right = arg.expression,
+                );
+                block.statements[index] = assignment;
+            }
+            block;
+        };
+        
+        return_block_code := #code {
+            closure: R;
+            closure.data = alloc(size_of(Closure_Metadata) + size_of(Captures));
+            return closure;
+        };
+        return_block := compiler_get_nodes(return_block_code);
+        
+        block := make_block([
+            capture_types_decl, 
+            captures_struct_decl, 
+            captures_struct_inst, 
+            captures_struct_init,
+        ]);
+        
+        print_code(block);
+        
+        return compiler_get_code(block);
+    }
+    
+    result: R;
+    return result;
 }
 
 process_capture_literal :: (captures: Code) -> bool, [] Code_Argument #compile_time {
