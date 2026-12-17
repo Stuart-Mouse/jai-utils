@@ -1,0 +1,23 @@
+# Ignore files with no extension, but don't ignore directories.
+*
+!*/
+!*.*
+
+.*
+!.gitignore
+
+# Ignored file extensions
+*.dll
+*.so
+*.exp
+*.lib
+*.obj
+*.pdb
+*.exe
+*.o
+*.rdi
+*.bak
+
+# Ignored Directories
+.build/**
+.added_strings*.jai

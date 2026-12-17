@@ -1,67 +1,154 @@
 /*
-    closure.jai
+    closure.jai         written by u0
     
     This is a *somewhat* basic implementation of closures in Jai.
     There's probably more simple solutions one could come up with, but I wanted to make sure the user interface was simple enought that someone might actually consider using the module for real.
-    
-    
+    If the feature can be implemented, but the user interface is terrible, no one will want to use it!
+    To that end, I think the interface here mostly accomplishes the goal.  
+    Making and calling closures is pretty simple, and the additional compilation errors should do well enough to prevent confusion on the part of the user.
     
     One of the remaining problems that would inhibit the usability of closures in Jai is that we can't overload the procedure call operator `()`.
     This means that the caller can't just treat a closure like a regular procedure, and they need to invoke a special macro in order to actually call the closure.
-    So unless a library 
     
     
+    On memory managment:
     
-    NOTE: write something about memory management and attempt to provide better errors around that...
+    Unlike many other languages with relatively high-level features like closures, 
+    Jai does not have any kind of automatic memory management mechanism that we can directly leverage to handle the allocation and deallocation of our closure captures.
+    The user needs to take responsibility for their own memory management here, though I have tried to make that as simple as possible.
+    
+    When a Closure is created, all of its essential data (including the captures) are bundled as a single allocation.
+    That means that when you are done with a closure, it's just a single call to free() to clean up.
+    If you are only passing a closure down the call stack, then proper memory management is as simple as a single defer.
+    
+    If however, you are capturing things by pointer and storing closures for longer than the duration of the maker's scope, you have a little bit more to consider.
+    In this module, all captures are only shallowly copied. That means that if you capture a pointer to something (or some struct which contains pointers), we don't automatically deep copy through those pointers and add those to the closure allocation.
+    In theory you could do this manually, but at the moment there's no mechanism in place that would allow you to link the deinitialization that the caller needs to perform to the freeing of the closure.
+    
+    I am somewhat considering adding some kind of mechanism to allow a user to pass a deinit callback that will be run when the closure is destroyed, but that would add a little bit to the allocation overhead.
+    This could be used to make it easier to the maker of a closure to pass more dynamically-allocated data when needed, but also maybe this just assumes or encourages a form of memory management that is not ideal anyways.
+    I dunno.  If you have thoughts on this matter, let me know what you think.
+    
+    
+    Other things:
+    
+    Another thing worth noting is that default argument values do not work when calling a closure, since default argument values are not proper to a procedure Type, but to a particular procedure.
+    It's not impossible that such a feature could be implemented, but it would require either that every single closure would become a unique type (which is very undesirable), or it would require a substantial chunk of additional overhead to accomplish through runtime reflection.
+    
+    Also, be warned that attempting to print the type of a Closure will crash your program.
+    This is because the compiler does not store type info for polymorphic types into constant storage, 
+    so printing the type of a struct which takes a polymorphic type as a parameter will result in a crash at runtime.
 */
 
 #import "Basic";
 #import "Compiler";
-#import "Code_Format";
+
+// This has some stuff in it that is pretty indispensible to the code generation we are doing here.
+#import,file "compiler_utils.jai";
 
 main :: () {
-    main_local := 5;
-    
-    // First, declare the capture procedure.
-    // The only restriction placed on a capture procedure is that it must have a *$T as its first parameter, as this parameter will be used for passing the user captures.
-    // Even if you don't actually pass any captures, you must still follow this convention. (Perhaps I will remove this restriction in the future, but I haven't gotten around to it yet.)
-    closure_proc :: (using captures: *$Capture, parameter: int) -> int {
-        return parameter + main_local;
+    log("\n===== Basics of Closures =====\n");
+    {
+        local := 5;
+        
+        // First, declare the capture procedure.
+        // The only restriction placed on a capture procedure is that it must have a *$T as its first parameter, as this parameter will be used for passing the user captures.
+        // Even if you don't actually pass any captures, you must still follow this convention. 
+        // (Perhaps I will remove this restriction in the future, but I haven't gotten around to it yet.)
+        closure_proc :: (using captures: *$Captures, parameter: int) -> int {
+            return parameter + local;
+        }
+        
+        // We then need to use code_of in order to get the procedure code, since this is the only way to ensure that we will actually get the procedure body inside of make_closure.
+        // The captures are defined in an array or struct literal that is passed as Code for the second argument.
+        my_closure := make_closure(code_of(closure_proc), [ local ]);
+        
+        result := call(my_closure)(3);
+        log("result is %", result);
+        
+        free_closure(my_closure);
+        
+        // Uncomment the following line to see what happens if you try to call a closure after it has been freed.
+        // call(my_closure)(3);
+        
+        // Note that the Closure type is parameterized on the base procedure type given, and not on the captures.
+        // So even though closure_proc_2 ultimately takes a different type for Captures after we specialize it, 
+        // that does not affect how we call the procedure, so it is considered the same Type.
+        // Perhaps this is obvious to anyone who has used closures before, but I figured it was still worth noting.
+        
+        get_another_closure :: () -> type_of(my_closure) {
+            // Note that we are capturing 'local' here by value, so when we can still validly return the closure 
+            // and its captures will retain the values they had at the time of the call to make_closure().
+            local: u32 = 20;
+            
+            closure_proc :: (using captures: *$Captures, parameter: int) -> int {
+                return parameter - local;
+            }
+            result := make_closure(code_of(closure_proc), [ local ]);;
+            
+            // When we change local here, it will not affect that value captured above.
+            local *= 10;
+            
+            return result;
+        }
+        
+        my_closure = get_another_closure();
+        
+        result = call(my_closure)(3);
+        log("result is %", result);
+        
+        free_closure(my_closure);
     }
     
-    // We then need to use code_of in order to get the procedure code, since this is the only way to ensure that we will actually get the procedure body inside of make_closure.
-    // The captures are defined in an array or struct literal that is passed as Code for the second argument.
-    my_closure := make_closure(code_of(closure_proc), [ main_local ]);
-    
-    result := call(my_closure)(3);
-    log("result is %", result);
-    
-    free_closure(my_closure);
-    
-    // Uncomment the following line to see what happens if you try to call a closure after it has been freed.
-    // call(my_closure)(3);
-    
-    // Note that closures are parameterized on the base procedure type given, and not on the captures.
-    // So even though closure_proc_2 ultimately takes a different type for Captures after we specialize it, 
-    // that does not affect how we call the procedure, so it is considered the same Type.
-    // Perhaps this is obvious to anyone who has used closures before, but I figured it was still worth noting.
-    
-    main_local_2 := 17;
-    
-    closure_proc_2 :: (using captures: *$Captures_2, parameter: int) -> int {
-        return parameter + main_local_2;
+    log("\n===== Capture by Pointer =====\n");
+    {
+        // You can also capture variables by pointer, like so.
+        counter := 0;
+        
+        closure_proc :: (using captures: *$Captures, increment: int) {
+            log("The value of counter is currently %. Incrementing by %...", counter.*, increment);
+            counter.* += increment;
+        }
+        
+        my_closure := make_closure(code_of(closure_proc), [ *counter ]);
+        
+        call(my_closure)(1);
+        call(my_closure)(2);
+        call(my_closure)(3);
+        
+        log("After all that, the value of counter is %", counter);
     }
-    my_closure = make_closure(code_of(closure_proc_2), [ main_local_2 ]);
     
-    result_2 := call(my_closure)(3);
-    log("result_2 is %", result_2);
-    
-    free_closure(my_closure);
-    
-    // NOTE: Be warned that attempting to print the type of a closure will crash your program.
-    //       This is because the compiler does not store type info for polymorphic types into constant storage, 
-    //       so printing the type of a struct which takes a polymorphic type as a parameter will result in a crash at runtime.
-    // log("type_of(my_closure) is %", type_of(my_closure));
+    log("\n===== Capture Using a Struct Literal =====\n");
+    {
+        // A technical note...
+        // The nice capture syntax here is accomplished using a little metaprogramming trick that I discovered a while back.
+        // Basically, the way Jai typechecks Code, there are a few kinds of expressions that we can actually pass as untyped Code in a procedure call.
+        // Both struct and array literals work this way, and we can leverage this to pass more structured Code nodes to a macro in a way that is highly ergonomic for the caller.
+        // The macro implementor also gets some nice gurantees about the structure of the incoming code for free, which is also a plus.
+        
+        // As a user...
+        // When passing an array literal for our capture expression, you are restricted to passing only simple identifiers, or pointers to identifiers.
+        // This is probably plenty fine in most cases, and I figure it will be the most common way for people to pass captures.
+        // But, if you need something a bit more flexible or if you simply want to rename a particular local variable as you capture it, you can use a struct literal.
+        // Since we derive the capture name from the 'member' name in the struct literal, the right-hand side of the assignment is permitted to be any arbitrarily complex expression.
+        
+        counter := 0;
+        
+        closure_proc :: (using captures: *$Captures, increment: int) {
+            log("The value of counter is currently %. Incrementing by min(%, %)...", counter_pointer.*, increment, max_increment);
+            counter_pointer.* += min(increment, max_increment);
+        }
+        
+        // We want to be more explicit that we are passing counter by pointer, and we want to pass the value of max_increment inline.
+        my_closure := make_closure(code_of(closure_proc), { counter_pointer = *counter, max_increment = (3 - 1) * (5 - 2) });
+        
+        call(my_closure)(1);
+        call(my_closure)(5);
+        call(my_closure)(10);
+        
+        log("After all that, the value of counter is %", counter);
+    }
 }
 
 
@@ -80,7 +167,7 @@ Closure :: struct(Base_Procedure_Type: Type) {
 
 Dummy_Closure_Type :: Closure(#type (*$T));
 
-// Maybe we don't need this, but I'm leaving it for now just in case we need to do any additional deinitialization before freeing a closure in the future.
+// We zero-out the closure data before freeing it in order to help catch use-after-free errors and improperly initialized Closures.
 free_closure :: (closure: *Closure) {
     closure.data = {};
     free(closure);
@@ -101,21 +188,29 @@ make_closure :: ($procedure: Code, $captures: Code, $loc := #caller_location) ->
         return false;
     }
     
-    error_message := "Parameter 'procedure' must be the code_of() of a polymorphic procedure whose first parameter is a *$T.";
+    error_message := "Parameter 'procedure' must be a polymorphic procedure whose first parameter is a *$T when captures are used. This first parameter is used to pass the closure's capture struct.";
     
     proc_info := root_type.(*Type_Info_Procedure);
-    if proc_info.type != .PROCEDURE 
-    || proc_info.argument_types.count < 1 {
+    if proc_info.type != .PROCEDURE {
+        // error_message := "Parameter 'procedure' must be code_of(P), where P is a procedure identifier.";
         compiler_report(error_message, loc);
         return false;
     }
     
-    pointer_type := proc_info.argument_types[0].(*Type_Info_Pointer);
-    if pointer_type.type            != .POINTER 
-    || pointer_type.pointer_to.type != .POLYMORPHIC_VARIABLE {
-        compiler_report(error_message, loc);
-        return false;
-    }
+    // if captures != #code,null {
+    //     error_message := "Parameter 'procedure' must be a polymorphic procedure whose first parameter is a *$T when captures are used. This first parameter is used to pass the closure's capture struct.";
+        if proc_info.argument_types.count < 1 { 
+            compiler_report(error_message, loc);
+            return false;
+        }
+        
+        pointer_type := proc_info.argument_types[0].(*Type_Info_Pointer);
+        if pointer_type.type            != .POINTER 
+        || pointer_type.pointer_to.type != .POLYMORPHIC_VARIABLE {
+            compiler_report(error_message, loc);
+            return false;
+        }
+    // }
     
     R = #dynamic_specialize Closure(Base_Procedure_Type = root_type);
     return true;
@@ -196,8 +291,7 @@ make_closure :: ($procedure: Code, $captures: Code, $loc := #caller_location) ->
             return_block,
         ]);
         
-        print_code(block);
-        
+        // print_code(block);
         return compiler_get_code(block);
     }
     
@@ -238,10 +332,8 @@ call :: ($closure: Code, $Caller_Type := void) -> $R #modify {
 
 #scope_module
 
-/*
-    Maybe this is more added complexity than it's really worth, but it does make the syntax for calling a closure considerably nicer.
-    The basic idea here is very similar to the decompose macro from tuple.jai, where we return a macro from another macro to handle the variation in argument / return value counts across different Closure types.
-*/
+// Maybe one could argue that this is more added complexity than it's really worth, but it does make the syntax for calling a closure considerably nicer.
+// The basic idea here is very similar to the decompose macro from tuple.jai, where we return a macro from another macro to handle the variation in argument / return value counts across different Closure types.
 Closure_Caller :: struct(Closure_Type: Type) {
     // NOTE: Call_Macro_Type_After_Bake must remain the first member here so that we access it validly in the #modify for `call`.
     Call_Macro_Type_After_Bake :: type_of(#bake_arguments __call_macro__(closure_expression = Closure_Type.{}));
@@ -331,9 +423,8 @@ Closure_Caller :: struct(Closure_Type: Type) {
         }
         
         closure_ident := make_ident("closure");
-        
-        closure_decl := compiler_get_nodes(#code closure := #insert closure_expression);
-        type_check   := compiler_get_nodes(#code assert(closure.closure_type_info == type_info(Closure_Type), "Attempt to call a closure in which closure_type_info did not match the expected value. This is likely a use-after-free."));
+        closure_decl  := compiler_get_nodes(#code closure := #insert closure_expression);
+        type_check    := compiler_get_nodes(#code assert(closure.closure_type_info == type_info(Closure_Type), "Attempt to call a closure in which closure_type_info did not match the expected value. This is likely a use-after-free."));
         
         // proc := closure.proc.(Generic_Procedure_Type);
         inner_proc_decl := make_declaration("proc", 
@@ -343,27 +434,25 @@ Closure_Caller :: struct(Closure_Type: Type) {
             )
         );
         
-        return_values_decl := ifx 1 {
+        proc_call: *Code_Node = ifx 1 {
+            arguments := NewArray(proc_info.argument_types.count, Code_Argument);
+            
+            captures_expr := make_pointer_to(make_dot_dereference(closure_ident, "captures"));
+            arguments[0] = { captures_expr, null };
+            
+            for index: 1..proc_info.argument_types.count-1 {
+                arguments[index] = { expression = make_ident(tprint("a%", index)) };
+            }
+            
+            make_procedure_call("proc", ..arguments);
+        }
+        
+        if proc_info.return_types.count != 0 {
             assignment_arguments := NewArray(proc_info.return_types.count, Code_Comma_Separated_Argument);
-            assignment_arguments[0] = { node = make_declaration("captures", make_type_inst_pointer_to(make_type_inst_from_ident("void"))) };
             for index: 0..proc_info.return_types.count-1 {
                 assignment_arguments[index] = { node = make_ident(tprint("r%", index)) };
             }
-            
-            proc_call := ifx 1 {
-                arguments := NewArray(proc_info.argument_types.count, Code_Argument);
-                
-                captures_expr := make_pointer_to(make_dot_dereference(closure_ident, "captures"));
-                arguments[0] = { captures_expr, null };
-                
-                for index: 1..proc_info.argument_types.count-1 {
-                    arguments[index] = { expression = make_ident(tprint("a%", index)) };
-                }
-                
-                make_procedure_call("proc", ..arguments);
-            }
-            
-            make_compound_declaration(assignment_arguments, expression = proc_call);
+            proc_call = make_compound_declaration(assignment_arguments, expression = proc_call);
         }
         
         return_statement := ifx 1 {
@@ -374,13 +463,10 @@ Closure_Caller :: struct(Closure_Type: Type) {
             make_return(..arguments);
         };
         
-        body_block := make_block([closure_decl, type_check, inner_proc_decl, return_values_decl, return_statement]);
-        
-        // TODO: also generate proc body which needs to include a procedure call and proper code to marshal return values
+        body_block  := make_block([closure_decl, type_check, inner_proc_decl, proc_call, return_statement]);
         proc_header := make_procedure_header(proc_header_info, block = body_block);
         
-        print_code(proc_header);
-        
+        // print_code(proc_header);
         return compiler_get_code(proc_header);
     };
 }
