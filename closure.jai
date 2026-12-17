@@ -1,159 +1,93 @@
+/*
+    closure.jai
+    
+    This is a *somewhat* basic implementation of closures in Jai.
+    There's probably more simple solutions one could come up with, but I wanted to make sure the user interface was simple enought that someone might actually consider using the module for real.
+    
+    
+    
+    One of the remaining problems that would inhibit the usability of closures in Jai is that we can't overload the procedure call operator `()`.
+    This means that the caller can't just treat a closure like a regular procedure, and they need to invoke a special macro in order to actually call the closure.
+    So unless a library 
+    
+    
+    
+    NOTE: write something about memory management and attempt to provide better errors around that...
+*/
 
 #import "Basic";
 #import "Compiler";
 #import "Code_Format";
 
-
-// The only restriction on closure procedures is that the first parameter needs to be a polymorphic type,
-// as this will be used to define the capture struct.
-// closure_proc :: (captures: $Captures, ...) -> ... { ... }
-
-// We then need to use code_of in order to get the procedure code, since this is the only way to ensure that we will actually get the procedure body inside of make_closure.
-// make_closure(code_of(Closure_Proc), [captures]);
-
-
-
-
-Any_Closure :: struct { data: *void; }
-
-Closure_Data :: struct {
-    closure_type_info:  *Type_Info;
-    proc:               *void;
-    captures:           void; // We allocate the Closure_Data and captures struct together, so the address of this member will be the start of the captures struct.
-}
-
-// TODO: I want to be very careful about how we parameterize this struct so that closures with the same underlying procedure type are considered the same closure Type, regardless of the captures.
-//       If we want to carry around additional type info about the captures, we should embed that info into the capture struct as a sort of common header, so that its accesible at runtime only if needed. 
-
-Closure :: struct(Base_Procedure_Type: Type) {
-    data: *Closure_Metadata;
-    
-    ARGUMENT_TYPES :: #run -> [] Type {
-        proc_info := type_info(Base_Procedure_Type);
-        types := NewArray(proc_info.argument_types.count, Type,, temp);
-        for proc_info.argument_types {
-            types[it_index] = get_type(it);
-        }
-        return types;
-    }
-    
-    RETURN_TYPES :: #run -> [] Type {
-        proc_info := type_info(Base_Procedure_Type);
-        types := NewArray(proc_info.return_types.count, Type,, temp);
-        for proc_info.return_types {
-            types[it_index] = get_type(it);
-        }
-        return types;
-    }
-    
-    Closure_Type :: #this;
-    
-    // TODO: generate Generic_Procedure_Type declaration
-    
-    /*
-        We need to generate a thin wrapper proc to handle the actual internal call to the closure
-        This is more complicated than I would like it to be, but unfortunately this is what we are working with right now. I may try to simplify in the future.
-        
-        call :: (closure: Closure_Type, a0: ARGUMENT_TYPES[0], a1: ARGUMENT_TYPES[1], ...) -> r0: RETURN_TYPES[0], r1: RETURN_TYPES[1], ... {
-            assert(closure.closure_type_info == type_info(Closure_Type)); // Additional safety check to make sure closure is valid. Should we include this?
-            proc := closure.proc.(Generic_Procedure_Type);
-            r0, r1, ... := proc(a0, a1, ...);
-            return r0, r1, ...;
-        }
-    */
-    #insert -> Code {
-        push_allocator(temp);
-        auto_release_temp();
-        
-        proc_info := type_info(Base_Procedure_Type);
-        
-        proc_header_info: Code_Procedure_Header;
-        array_resize(*proc_header_info.arguments, proc_info.argument_types.count);
-        array_resize(*proc_header_info.returns,   proc_info.return_types.count);
-        
-        // TODO: Need to replace first argument type with Closure type. 
-        argument_types_array_ident := make_ident("ARGUMENT_TYPES");
-        for index: 0..proc_info.argument_types-1 {
-            proc_header_info.arguments[index] = make_declaration(
-                name        = tprint("a%", index), 
-                expression  = make_array_subscript(argument_types_array_ident, index),
-            );
-        }
-        
-        return_types_array_ident := make_ident("RETURN_TYPES");
-        for index: 0..proc_info.return_types-1 {
-            proc_header_info.arguments[index] = make_declaration(
-                // name        = tprint("r%", index), 
-                expression  = make_array_subscript(return_types_array_ident, index),
-            );
-        }
-        
-        return_values_decl := New(Code_Compound_Declaration);
-        return_values_decl.comma_separated_assignment = ifx 1 {
-            comma_separated := New(Code_Comma_Separated_Arguments);
-            comma_separated.arguments = NewArray(proc_info.return_types, Comma_Seperated_Argument);
-            for index: 0..proc_info.return_types-1 {
-                comma_separated.arguments[index] = { node = make_ident(tprint("r%", index)) };
-            }
-            comma_separated;
-        };
-        
-        proc_call := ifx 1 {
-            arguments := New()
-            
-            
-            proc_expr := make_dot_dereference
-            
-            make_procedure_call();
-        }   
-        
-        return_values_decl.declaration_properties = make_declaration(proc_call);
-        
-        
-        body_block := make_block([return_values_decl, return_statement]);
-        
-        // TODO: also generate proc body which needs to include a procedure call and proper code to marshal return values
-        proc_header := make_procedure_header(proc_header_info, block = body_block);
-        
-        
-        call_proc_decl := make_constant_declaration("call", proc_header);
-        
-        return argument_types, compiler_get_code(call_proc_decl);
-    };
-}
-
-free_closure :: (closure: *Closure) {
-    free(closure.data);
-    closure.* = {};
-}
-
-
-// NOTE: perhaps we should put the Type info for every captures struct inside the captures struct allocation, so that Closure.call can do a basic typecheck for safety and to make sure the captures struct was not overwritten or whatever. 
-
 main :: () {
     main_local := 5;
     
-    closure_proc :: (using captures: *$Captures, parameter: int) -> int {
+    // First, declare the capture procedure.
+    // The only restriction placed on a capture procedure is that it must have a *$T as its first parameter, as this parameter will be used for passing the user captures.
+    // Even if you don't actually pass any captures, you must still follow this convention. (Perhaps I will remove this restriction in the future, but I haven't gotten around to it yet.)
+    closure_proc :: (using captures: *$Capture, parameter: int) -> int {
         return parameter + main_local;
     }
     
-    // closure_proc_2 :: (using captures: $Captures_2, parameter: int) -> int {
-    //     return parameter + main_local;
-    // }
-    
-    // log("types match: %", type_of(closure_proc) == type_of(closure_proc_2));
-    // #run log("type is : %", type_of(closure_proc));
-    
-    
+    // We then need to use code_of in order to get the procedure code, since this is the only way to ensure that we will actually get the procedure body inside of make_closure.
+    // The captures are defined in an array or struct literal that is passed as Code for the second argument.
     my_closure := make_closure(code_of(closure_proc), [ main_local ]);
     
-    // result := my_closure(3);
+    result := call(my_closure)(3);
+    log("result is %", result);
     
-    // log("result is %", result);
+    free_closure(my_closure);
+    
+    // Uncomment the following line to see what happens if you try to call a closure after it has been freed.
+    // call(my_closure)(3);
+    
+    // Note that closures are parameterized on the base procedure type given, and not on the captures.
+    // So even though closure_proc_2 ultimately takes a different type for Captures after we specialize it, 
+    // that does not affect how we call the procedure, so it is considered the same Type.
+    // Perhaps this is obvious to anyone who has used closures before, but I figured it was still worth noting.
+    
+    main_local_2 := 17;
+    
+    closure_proc_2 :: (using captures: *$Captures_2, parameter: int) -> int {
+        return parameter + main_local_2;
+    }
+    my_closure = make_closure(code_of(closure_proc_2), [ main_local_2 ]);
+    
+    result_2 := call(my_closure)(3);
+    log("result_2 is %", result_2);
+    
+    free_closure(my_closure);
+    
+    // NOTE: Be warned that attempting to print the type of a closure will crash your program.
+    //       This is because the compiler does not store type info for polymorphic types into constant storage, 
+    //       so printing the type of a struct which takes a polymorphic type as a parameter will result in a crash at runtime.
+    // log("type_of(my_closure) is %", type_of(my_closure));
 }
 
 
-make_closure :: ($procedure: Code, $captures: Code, $loc := #caller_location) -> $R #modify {
+
+
+Closure_Data :: struct {
+    closure_type_info:  *Type_Info; // Previously this contained more information, but now it is really only used for validation. Perhaps this should only be present in debug builds?
+    capture_type_info:  *Type_Info;
+    proc:               *void;
+    captures:           void;       // We allocate the Closure_Data and capture struct together, so the address of this member will be the start of the captures struct.
+}
+
+Closure :: struct(Base_Procedure_Type: Type) {
+    using #as data: Closure_Data;
+}
+
+Dummy_Closure_Type :: Closure(#type (*$T));
+
+// Maybe we don't need this, but I'm leaving it for now just in case we need to do any additional deinitialization before freeing a closure in the future.
+free_closure :: (closure: *Closure) {
+    closure.data = {};
+    free(closure);
+}
+
+
+make_closure :: ($procedure: Code, $captures: Code, $loc := #caller_location) -> *$R #modify {
     // We do minimal validation here because we will need to do a bunch in the body anyhow.
     // But we do need to at least get the procedure type here and us it to generate the Closure return type.
     // Forunately for us, it seems that the polymorphic type of procedure, which is something like ($, ...) -> (...)
@@ -186,7 +120,12 @@ make_closure :: ($procedure: Code, $captures: Code, $loc := #caller_location) ->
     R = #dynamic_specialize Closure(Base_Procedure_Type = root_type);
     return true;
 } #expand {
-    #insert,scope(captures) -> Code {
+    closure: *R;
+    
+    insert_scope :: #scope_make(#scope_parent(captures));
+    #scope_bind(insert_scope)(R, closure);
+    
+    #insert,scope(insert_scope) -> Code {
         ok, capture_args := process_capture_literal(captures);
         if !ok  return #code,null;
         
@@ -199,7 +138,7 @@ make_closure :: ($procedure: Code, $captures: Code, $loc := #caller_location) ->
             make_constant_declaration("CAPTURE_TYPES",  array_literal);
         };
         
-        captures_struct_decl := ifx 1 { 
+        capture_struct_decl := ifx 1 { 
             block := make_empty_block(capture_args.count);
             
             for arg, index: capture_args {
@@ -213,37 +152,48 @@ make_closure :: ($procedure: Code, $captures: Code, $loc := #caller_location) ->
             code_struct := New(Code_Struct);
             link_struct_body(code_struct, block);
             
-            make_constant_declaration("Captures", code_struct);
+            make_constant_declaration("Capture", code_struct);
         };
         
-        captures_struct_inst := make_declaration("__captures__", "Captures", flags = .IS_UNINITIALIZED);
+        // Because we can't use bake_arguments to specialize the procedure automatically, we just do it here manually by replacing the first parameter type with the defined captures type.
+        specialized_proc_decl := ifx 1 {
+            // NOTE: We already validated the header enough in the omdify to know the cast and array access below are valid.
+            header := compiler_get_nodes(procedure).(*Code_Procedure_Header);
+            header.arguments[0].type_inst = make_type_inst_from_ident("Capture");
+            make_constant_declaration("specialized_proc", header);
+        }
         
-        captures_struct_init := ifx 1 {
-            captures_ident := make_ident("__captures__");
+        return_block := ifx 1 {
+            prefix\_statements_count := 5;
             
-            block := make_empty_block(capture_args.count);
+            block := make_empty_block(prefix_statements_count + capture_args.count);
+            prefix_statements       := array_view(block.statements, 0, prefix_statements_count);
+            capture_init_statements := array_view(block.statements, prefix_statements_count, capture_args.count);
+            
+            // I would like to move most of these statements out of the #insert entirely, but we can't really do so because we need the declaration of Capture to be visible.
+            prefix_statements[0] = compiler_get_nodes(#code closure = alloc(size_of(Closure_Data) + size_of(Capture)));
+            prefix_statements[1] = compiler_get_nodes(#code closure.closure_type_info = type_info(R));
+            prefix_statements[2] = compiler_get_nodes(#code closure.capture_type_info = type_info(Capture));
+            prefix_statements[3] = compiler_get_nodes(#code closure.proc = xx specialized_proc);
+            prefix_statements[4] = compiler_get_nodes(#code captures := cast(*Capture) *closure.captures);
+            
+            captures_ident := make_ident("captures");
             for arg, index: capture_args {
                 assignment := make_binary_operator(#char "=",
                     left  = make_binary_operator(#char ".", captures_ident, arg.name),
                     right = arg.expression,
                 );
-                block.statements[index] = assignment;
+                capture_init_statements[index] = assignment;
             }
+            
             block;
         };
         
-        return_block_code := #code {
-            closure: R;
-            closure.data = alloc(size_of(Closure_Metadata) + size_of(Captures));
-            return closure;
-        };
-        return_block := compiler_get_nodes(return_block_code);
-        
         block := make_block([
             capture_types_decl, 
-            captures_struct_decl, 
-            captures_struct_inst, 
-            captures_struct_init,
+            capture_struct_decl, 
+            specialized_proc_decl,
+            return_block,
         ]);
         
         print_code(block);
@@ -251,9 +201,191 @@ make_closure :: ($procedure: Code, $captures: Code, $loc := #caller_location) ->
         return compiler_get_code(block);
     }
     
-    result: R;
-    return result;
+    return closure;
 }
+
+
+call :: ($closure: Code, $Caller_Type := void) -> $R #modify {
+    if Caller_Type.(*Type_Info).type != .VOID {
+        compiler_report("Do not pass Caller_Type explicitly to 'call'. This argument is filled in automatically by the macro's #modify.");
+        return false;
+    }
+    
+    status, root_type := get_root_type(closure);
+    if status != .SUCCESS {
+        return false, "Unable to get root type of parameter 'closure'.";
+    }
+    
+    pointer_info := root_type.(*Type_Info_Pointer);
+    if pointer_info.type != .POINTER {
+        return false, "Parameter 'closure' must be a *Closure.";
+    }
+    struct_info := pointer_info.pointer_to.(*Type_Info_Struct);
+    if struct_info.type != .STRUCT 
+    || struct_info.polymorph_source_struct != type_info(Dummy_Closure_Type).polymorph_source_struct {
+        return false, "Parameter 'closure' must be a *Closure.";
+    }
+    
+    Caller_Type = #dynamic_specialize Closure_Caller(Closure_Type = get_type(struct_info));
+    caller_info := Caller_Type.(*Type_Info_Struct);
+    
+    // NOTE: This relies on Call_Macro_Type_After_Bake being the first member of Caller_Type.
+    R = (caller_info.constant_storage.data + caller_info.members[0].offset_into_constant_storage).(*Type).*;
+    return true;
+} #expand {
+    return,macro_constant #bake_arguments Caller_Type.__call_macro__(closure_expression = closure);
+}
+
+#scope_module
+
+/*
+    Maybe this is more added complexity than it's really worth, but it does make the syntax for calling a closure considerably nicer.
+    The basic idea here is very similar to the decompose macro from tuple.jai, where we return a macro from another macro to handle the variation in argument / return value counts across different Closure types.
+*/
+Closure_Caller :: struct(Closure_Type: Type) {
+    // NOTE: Call_Macro_Type_After_Bake must remain the first member here so that we access it validly in the #modify for `call`.
+    Call_Macro_Type_After_Bake :: type_of(#bake_arguments __call_macro__(closure_expression = Closure_Type.{}));
+    
+    ARGUMENT_TYPES :: #run -> [] Type {
+        proc_info := type_info(Closure_Type.Base_Procedure_Type);
+        types := NewArray(proc_info.argument_types.count, Type,, temp);
+        for proc_info.argument_types {
+            types[it_index] = get_type(it);
+        }
+        types[0] = *void;
+        return types;
+    }
+    
+    RETURN_TYPES :: #run -> [] Type {
+        proc_info := type_info(Closure_Type.Base_Procedure_Type);
+        types := NewArray(proc_info.return_types.count, Type,, temp);
+        for proc_info.return_types {
+            types[it_index] = get_type(it);
+        }
+        return types;
+    }
+    
+    Generic_Procedure_Type :: #insert -> Code {
+        arguments := NewArray(ARGUMENT_TYPES.count, *Code_Declaration);
+        argument_types_array_ident := make_ident("ARGUMENT_TYPES");
+        for 0..ARGUMENT_TYPES.count-1 {
+            arguments[it] = make_declaration("",
+                make_type_inst(make_array_subscript(argument_types_array_ident, it), flags = .TYPE_DIRECTIVE)
+            );
+        }
+        
+        returns := NewArray(RETURN_TYPES.count, *Code_Declaration);
+        return_types_array_ident := make_ident("RETURN_TYPES");
+        for 0..RETURN_TYPES.count-1 {
+            returns[it] = make_declaration("",
+                make_type_inst(make_array_subscript(return_types_array_ident, it), flags = .TYPE_DIRECTIVE)
+            );
+        }
+        
+        proc_header := make_procedure_header({ arguments = arguments, returns = returns, procedure_flags = .TYPE_ONLY });
+        type_inst   := make_type_inst_from_procedure_header(proc_header);
+        
+        return compiler_get_code(type_inst);
+    };
+    
+    /*
+        The macro generated here just wraps the actuall closure procedure call and marshals the arguments/returns accordingly.
+        The main reason this is necessary is just to encode the cast to the correct Generic_Procedure_Type, since this is type information that we only have access to through the Closure type.
+        Because we don't want to make the user pass the closure explicitly to both macros, we take the closure expression as Code in the main `call` macro, and then bake it before returning the resulting macro to the user.
+        
+        __call_macro__ :: ($closure_expression: Code, a0: ARGUMENT_TYPES[0], a1: ARGUMENT_TYPES[1], ...) -> r0: RETURN_TYPES[0], r1: RETURN_TYPES[1], ... {
+            closure := #insert closure_expression;
+            assert(closure.closure_type_info == type_info(Closure_Type)); // Additional safety check to make sure closure is valid. Should we include this?
+            proc := closure.proc.(Generic_Procedure_Type);
+            r0, r1, ... := proc(*closure.captures, a0, a1, ...);
+            return r0, r1, ...;
+        }
+    */
+    __call_macro__ :: #insert -> Code {
+        push_allocator(temp);
+        auto_release_temp();
+        
+        proc_info := type_info(Closure_Type.Base_Procedure_Type);
+        
+        proc_header_info: Code_Procedure_Header;
+        proc_header_info.procedure_flags = .MACRO;
+        array_resize(*proc_header_info.arguments, proc_info.argument_types.count);
+        array_resize(*proc_header_info.returns,   proc_info.return_types.count);
+        
+        // TODO: Need to replace first argument type with Closure type. 
+        argument_types_array_ident := make_ident("ARGUMENT_TYPES");
+        proc_header_info.arguments[0] = make_declaration("closure_expression", make_type_inst_from_ident("Code"), flags = .AUTO_VALUE_BAKE_IS_REQUIRED);
+        for index: 1..proc_info.argument_types.count-1 {
+            proc_header_info.arguments[index] = make_declaration(
+                name        = tprint("a%", index), 
+                type_inst   = make_type_inst(make_array_subscript(argument_types_array_ident, index)),
+            );
+        }
+        
+        return_types_array_ident := make_ident("RETURN_TYPES");
+        for index: 0..proc_info.return_types.count-1 {
+            proc_header_info.returns[index] = make_declaration(
+                name        = tprint("r%", index), 
+                type_inst   = make_type_inst(make_array_subscript(return_types_array_ident, index)),
+            );
+        }
+        
+        closure_ident := make_ident("closure");
+        
+        closure_decl := compiler_get_nodes(#code closure := #insert closure_expression);
+        type_check   := compiler_get_nodes(#code assert(closure.closure_type_info == type_info(Closure_Type), "Attempt to call a closure in which closure_type_info did not match the expected value. This is likely a use-after-free."));
+        
+        // proc := closure.proc.(Generic_Procedure_Type);
+        inner_proc_decl := make_declaration("proc", 
+            expression = make_cast(
+                make_type_inst_from_ident("Generic_Procedure_Type"), 
+                make_dot_dereference(closure_ident, "proc")
+            )
+        );
+        
+        return_values_decl := ifx 1 {
+            assignment_arguments := NewArray(proc_info.return_types.count, Code_Comma_Separated_Argument);
+            assignment_arguments[0] = { node = make_declaration("captures", make_type_inst_pointer_to(make_type_inst_from_ident("void"))) };
+            for index: 0..proc_info.return_types.count-1 {
+                assignment_arguments[index] = { node = make_ident(tprint("r%", index)) };
+            }
+            
+            proc_call := ifx 1 {
+                arguments := NewArray(proc_info.argument_types.count, Code_Argument);
+                
+                captures_expr := make_pointer_to(make_dot_dereference(closure_ident, "captures"));
+                arguments[0] = { captures_expr, null };
+                
+                for index: 1..proc_info.argument_types.count-1 {
+                    arguments[index] = { expression = make_ident(tprint("a%", index)) };
+                }
+                
+                make_procedure_call("proc", ..arguments);
+            }
+            
+            make_compound_declaration(assignment_arguments, expression = proc_call);
+        }
+        
+        return_statement := ifx 1 {
+            arguments := NewArray(proc_info.return_types.count, Code_Argument);
+            for 0..proc_info.return_types.count-1 {
+                arguments[it] = { expression = make_ident(tprint("r%", it)) };
+            }
+            make_return(..arguments);
+        };
+        
+        body_block := make_block([closure_decl, type_check, inner_proc_decl, return_values_decl, return_statement]);
+        
+        // TODO: also generate proc body which needs to include a procedure call and proper code to marshal return values
+        proc_header := make_procedure_header(proc_header_info, block = body_block);
+        
+        print_code(proc_header);
+        
+        return compiler_get_code(proc_header);
+    };
+}
+
+
 
 process_capture_literal :: (captures: Code) -> bool, [] Code_Argument #compile_time {
     capture_literal := compiler_get_nodes(captures).(*Code_Literal);
